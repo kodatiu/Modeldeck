@@ -1,0 +1,79 @@
+name: 问题反馈
+description: 报告运行异常、采集数据缺失或界面问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先确认已删除日志与截图中的 API Key、令牌和私有模型名。
+        本项目的完整系统级采集能力以 Windows 10/11 为主，macOS/Linux 部分指标会降级为 `—`。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 具体发生了什么，期望的行为是什么
+      placeholder: 例如：开启常驻开关后，重启应用显存仍显示 —
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: 操作系统版本
+      placeholder: "Windows 11 23H2 / macOS 15 / Ubuntu 24.04"
+    validations:
+      required: true
+
+  - type: input
+    id: ollama
+    attributes:
+      label: Ollama 版本与启动方式
+      description: 可运行 ollama --version 获取；启动方式为托盘程序或 Windows 服务
+      placeholder: "0.40.26，托盘程序"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ModelDeck
+        2. 点击某个模型的常驻开关
+        3. 重启应用观察显存
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块
+      options:
+        - 服务守护 / 日志
+        - 模型常驻 / 删除 / 对接信息
+        - 用量统计
+        - GPU / 网络 / 内存监控
+        - 连接记录
+        - 界面布局
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志（可选）
+      description: 可粘贴 ~/.modeldeck 下最新非空 server*.log 的相关片段，请务必脱敏
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 确认
+      options:
+        - label: 我已移除 API Key、令牌、真实请求地址与私有数据
+          required: true
