@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Local configuration and runtime data (may contain API keys or usage history)
+.env
+.env.*
+config.json
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+
+# Logs
+*.log
+logs/
+
+# Legacy broken launcher (superseded by npm start / desktop shortcut)
+launch.vbs
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
