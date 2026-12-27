@@ -2,7 +2,7 @@
   "name": "modeldeck",
   "version": "1.0.0",
   "private": true,
-  "description": "ModelDeck - Local LLM switch and status panel",
+  "description": "Windows-first desktop monitor and manager for local Ollama",
   "license": "MIT",
   "main": "electron/main.cjs",
   "scripts": {
