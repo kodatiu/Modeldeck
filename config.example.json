@@ -1,0 +1,19 @@
+{
+  "models": {
+    "example:7b": {
+      "endpoint": "http://127.0.0.1:11434",
+      "apiType": "ollama",
+      "requestPath": "/api/generate",
+      "timeout": 120000,
+      "apiKey": "",
+      "requiresAuth": false,
+      "params": {
+        "contextLength": 32768,
+        "temperature": null,
+        "topP": null,
+        "maxTokens": null,
+        "systemPrompt": null
+      }
+    }
+  }
+}

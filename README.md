@@ -1,2 +1,98 @@
-# Modeldeck
-本地 Ollama 桌面监控与管理面板：服务守护、模型常驻、用量统计、GPU/网络与外部连接记录
+# ModelDeck
+
+> 本地 Ollama 服务的桌面监控与模型管理面板（Electron + React + TypeScript）
+
+ModelDeck 面向本地运行 Ollama 的用户，把「服务状态、模型常驻、对接信息、用量统计、GPU/资源、外部连接」集中到一个桌面窗口里。所有真实数据由 Electron 主进程采集并通过受控 IPC 提供给渲染层，缺失或采集失败的指标统一显示 `—`，不生成伪造数值。
+
+## 核心功能
+
+- **服务守护与自启**：一键启动 / 停止 / 重启 Ollama，读取真实运行状态、PID、版本、监听地址与环境变量；检测并切换开机自启；应用内日志抽屉（读取最新非空 `server*.log`，支持刷新、复制、系统打开）；托盘模式自动隐藏无意义的「服务管理器」。
+- **模型自动识别与常驻开关**：自动拉取 `/api/tags` 识别新增模型；卡片右上角常驻开关开启时以 `keep_alive: -1` 加载并持久化到 SQLite，应用重启后自动恢复；关闭时弹确认并立即以 `keep_alive: 0` 卸载释放显存，状态转为「未加载」、显存显示 `—`。
+- **模型操作与对接信息**：点击模型查看接口地址、API 类型、请求路径、模型标识、超时、健康检查、运行参数与可复制的 `curl` 示例（URL 中的凭据会被剥离）；支持编辑 Modelfile；删除图标提供悬停提示（含实际磁盘占用）与强确认弹窗（输入模型名校验、进度反馈、常驻模型先卸载、成功/失败提示），删除后仅清理 `model_config`，用量/GPU/连接历史保留。
+- **用量统计**：基于 `sql.js`（WASM SQLite）记录请求、Token、生成速度、首字延迟与缓存命中；近 7 天/按模型聚合、SVG 双系列柱状图（空白天占位点）、CSV 导出、已删除模型标注「已删除」。
+- **硬件与资源监控**：GPU 采集链 `nvidia-smi` → Windows `Get-Counter '\GPU Engine(*)\Utilization Percentage'`（严格匹配 `_engtype_3D` / `_engtype_Compute`，排除 Copy/Video）→ WMI；核显共享系统内存以中性灰展示，不误报 `AdapterRAM`；统一内存数据源在 GPU 栏与底部资源条保持一致；网络吞吐取物理网卡（过滤 isatap / Loopback / Teredo / vEthernet 等虚拟适配器），自动换算 KB/s 与 MB/s，连续 3 次失败显示过期警告。
+- **连接记录**：`netstat -ano -p TCP` + `tasklist /FO CSV /NH` 快照并辅以短连接补采；过滤自身进程、Ollama 服务 PID 与监听端口，标识远端 `remote:IP`；僵尸 PID 检测与 30 分钟归档；7 天 / 500 条双上限、1s 防抖、`.tmp` 原子替换与损坏 `.bak` 重建；抽屉支持筛选分页，页面不可见时暂停轮询。
+
+## 架构与安全边界
+
+```
+src/ (React 渲染层)  --contextBridge-->  electron/preload.cjs  --ipcMain-->  electron/main.cjs
+                                                                               ├── ollamaService  服务与日志
+                                                                               ├── usageService   用量与 SQLite
+                                                                               ├── connectionStore 连接历史
+                                                                               ├── gpuService      GPU 采集
+                                                                               └── modelProbe / runningModels
+```
+
+- 配置只由主进程读取 `~/.modeldeck/config.json`，渲染层不直接读文件、不执行命令。
+- API Key 不明文进入渲染层、日志、URL 或轮询请求；缺失真实指标显示 `—`。
+- 统一互斥 IO 队列，子进程 `windowsHide: true`，超时 `SIGKILL`（性能计数器 3s），避免命令行黑窗。
+- 服务启动后会自动隐藏外部 Ollama 托盘程序在服务重启期间弹出的空白 WebView 窗口（仅隐藏窗口，不终止托盘或服务）。
+
+## 平台支持
+
+| 平台 | 支持情况 |
+| --- | --- |
+| Windows 10 / 11 | 完整支持（服务守护、性能计数器、TCP 连接快照、常驻模型、网络吞吐） |
+| macOS | 基础监控与 `netstat -ib` 网络采样；性能计数器与 TCP 快照相关能力降级 |
+| Linux | 基础监控与 `/proc/net/dev` 网络采样；性能计数器与 TCP 快照相关能力降级 |
+
+已在 Windows + Ollama 0.40.26 环境完成真实桌面验收。
+
+## 安装与运行
+
+需要 Node.js 20+ 与已安装的 Ollama。
+
+```bash
+npm install
+npm run build
+npm start
+```
+
+`npm run build` 会依次执行渲染层 TypeScript/Vite 构建与 `electron/service` 下两个 TS 服务的编译。
+
+在命令行直接运行 Electron 时，如环境变量中存在 `ELECTRON_RUN_AS_NODE`，需先清除：
+
+```bash
+env -u ELECTRON_RUN_AS_NODE ./node_modules/.bin/electron .
+```
+
+## 配置
+
+主进程读取 `~/.modeldeck/config.json`（Windows 为 `%USERPROFILE%\.modeldeck\config.json`）。仓库内提供不含真实凭据的 [`config.example.json`](./config.example.json)。运行时数据同样位于 `~/.modeldeck/`（用量 SQLite、连接记录及其备份）。
+
+> 请勿把真实的 `config.json`、SQLite 数据库、日志或连接记录提交到仓库；`.gitignore` 已默认排除这些文件。
+
+## 目录结构
+
+```
+electron/
+  main.cjs                 主进程入口、IPC 与采集调度
+  preload.cjs              contextBridge 安全接口
+  service/                 服务守护、用量、连接、GPU 等采集模块
+src/
+  api/                     渲染层 IPC 封装与格式化
+  components/              仪表盘、工作区、模型卡片、统计与连接抽屉
+  hooks/                   轮询调度与业务 hooks
+  store/                   Zustand 全局状态
+  types.ts                 共享类型
+```
+
+## 开发
+
+```bash
+npm run dev       # Vite 开发服务器
+npm run build     # 完整构建
+npm run preview   # 预览构建产物
+```
+
+## 已知限制
+
+- Windows 为主要目标平台；macOS / Linux 的部分系统级采集能力会降级为 `—`。
+- `electron/service/ollamaService.ts` 中保留了本机既有部署目录 `D:\Ollama\app\ollama.exe` 与 `D:\Ollama\logs` 作为候选回退路径，其他机器会自动优先使用注册表、标准安装目录或 `App Paths`；可按自己的安装位置调整候选列表。
+- 项目不包含 Ollama 启动/停止脚本、模型文件或运行时配置；`launch.vbs` 为已弃用的历史遗留文件，不纳入仓库。
+- 系统级性能计数器采集在受限权限环境下可能失败，应用会展示明确提示与过期值警告。
+
+## 许可
+
+[MIT](./LICENSE)

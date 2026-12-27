@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "lib": ["ES2022"],
+    "types": [],
+    "strict": false,
+    "skipLibCheck": true,
+    "rootDir": "electron/service",
+    "outDir": "electron/service"
+  },
+  "include": ["electron/service/ollamaService.ts", "electron/service/usageService.ts"],
+  "exclude": []
+}
