@@ -4,7 +4,7 @@
 
 ModelDeck 面向本地运行 Ollama 的用户，把「服务状态、模型常驻、对接信息、用量统计、GPU/资源、外部连接」集中到一个桌面窗口里。所有真实数据由 Electron 主进程采集并通过受控 IPC 提供给渲染层，缺失或采集失败的指标统一显示 `—`，不生成伪造数值。
 
-<img width="2560" height="1350" alt="image" src="https://github.com/user-attachments/assets/7ff26847-dd5a-4ef3-b9a9-08c3da638da2" />
+<img width="100%" alt="image" src="https://github.com/user-attachments/assets/7ff26847-dd5a-4ef3-b9a9-08c3da638da2" />
 
 ## 核心功能
 
