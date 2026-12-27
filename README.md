@@ -1,5 +1,5 @@
 # ModelDeck
-
+ ![Build](https://github.com/kodatiu/Modeldeck/actions/workflows/build.yml/badge.svg)
 > 本地 Ollama 服务的桌面监控与模型管理面板（Electron + React + TypeScript）
 
 ModelDeck 面向本地运行 Ollama 的用户，把「服务状态、模型常驻、对接信息、用量统计、GPU/资源、外部连接」集中到一个桌面窗口里。所有真实数据由 Electron 主进程采集并通过受控 IPC 提供给渲染层，缺失或采集失败的指标统一显示 `—`，不生成伪造数值。
