@@ -42,6 +42,24 @@
   --md-chart-placeholder: #e5e7eb;
   --md-chart-tip-bg: #111827;
   --md-chart-tip-text: #ffffff;
+  --md-usage-divider: #f3f4f6;
+  --md-usage-select-bg: #ffffff;
+  --md-usage-select-border: #e5e7eb;
+  --md-usage-menu-hover: #f3f4f6;
+  --md-usage-unit: #6b7280;
+  --md-chart-cache-miss: #e5e7eb;
+  --md-model-bar-1: #1d4ed8;
+  --md-model-bar-2: #60a5fa;
+  --md-model-bar-3: #93c5fd;
+  --md-model-bar-4: #bfdbfe;
+  --md-model-bar-5: #dbeafe;
+  --md-model-bar-unknown: #9ca3af;
+  --md-model-bar-error: #ef4444;
+  --md-model-bar-deleted: #d1d5db;
+  --md-model-bar-other: #e5e7eb;
+  --md-model-usage-track: #f3f4f6;
+  --md-model-usage-row-hover: #f9fafb;
+  --md-model-usage-name: #6b7280;
   /* 全局断点集中定义；媒体查询条件与之保持一一对应 */
   --bp-4col: 1600px;   /* 第二段：四栏 → 两栏 */
   --bp-2col: 1080px;   /* 第二段：两栏 → 单列 */
@@ -91,6 +109,24 @@
   --md-chart-placeholder: #374151;
   --md-chart-tip-bg: #f9fafb;
   --md-chart-tip-text: #111827;
+  --md-usage-divider: #1f2937;
+  --md-usage-select-bg: #1f2937;
+  --md-usage-select-border: #374151;
+  --md-usage-menu-hover: #111827;
+  --md-usage-unit: #9ca3af;
+  --md-chart-cache-miss: #4b5563;
+  --md-model-bar-1: #3b82f6;
+  --md-model-bar-2: #60a5fa;
+  --md-model-bar-3: #93c5fd;
+  --md-model-bar-4: #bfdbfe;
+  --md-model-bar-5: #dbeafe;
+  --md-model-bar-unknown: #9ca3af;
+  --md-model-bar-error: #ef4444;
+  --md-model-bar-deleted: #4b5563;
+  --md-model-bar-other: #374151;
+  --md-model-usage-track: #1f2937;
+  --md-model-usage-row-hover: #1f2937;
+  --md-model-usage-name: #9ca3af;
 }
 
 [data-theme="dark"] .md-cap-tools { color: var(--md-cap-tools-text); }
@@ -1119,20 +1155,23 @@ html, body, #root, .md-app-shell, .md-workspace, .md-stats-col, .md-deck-card, .
 
 .md-usage-overview {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  column-gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: 16px;
   row-gap: 10px;
 }
 
+.md-usage-overview-cell { min-width: 0; }
+
 .md-usage-overview-label {
-  font-size: 10px;
-  font-weight: 500;
+  font-size: 11px;
+  font-weight: 400;
   color: #9ca3af;
+  margin-bottom: 4px;
+  white-space: nowrap;
 }
 
 .md-usage-overview-value {
-  margin-top: 2px;
-  font-size: 15px;
+  font-size: 18px;
   line-height: 1.2;
   font-weight: 600;
   color: var(--md-text);
@@ -1141,11 +1180,104 @@ html, body, #root, .md-app-shell, .md-workspace, .md-stats-col, .md-deck-card, .
   white-space: nowrap;
 }
 
+.md-usage-overview-unit {
+  margin-left: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--md-usage-unit);
+}
+
+.md-usage-delta {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.md-usage-delta-alone {
+  margin-top: 8px;
+  text-align: center;
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+/* 指标视角切换器 */
+.md-usage-metric-select { position: relative; flex: none; }
+
+.md-usage-metric-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  min-width: 84px;
+  border: 1px solid var(--md-usage-select-border);
+  border-radius: 6px;
+  background: var(--md-usage-select-bg);
+  color: #6b7280;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 150ms ease-out, color 150ms ease-out;
+}
+
+[data-theme="dark"] .md-usage-metric-trigger { color: #9ca3af; }
+
+.md-usage-metric-trigger:hover,
+.md-usage-metric-trigger[data-open="true"] {
+  border-color: #2563eb;
+  color: #2563eb;
+}
+
+.md-usage-metric-arrow { transition: transform 150ms ease-out; flex: none; }
+.md-usage-metric-trigger[data-open="true"] .md-usage-metric-arrow { transform: rotate(180deg); }
+
+.md-usage-metric-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 120px;
+  width: 100%;
+  z-index: 30;
+  background: var(--md-usage-select-bg);
+  border: 1px solid var(--md-usage-select-border);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  padding: 4px;
+}
+
+.md-usage-metric-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--md-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.md-usage-metric-option:hover { background: var(--md-usage-menu-hover); }
+.md-usage-metric-option[data-selected="true"] { color: #2563eb; font-weight: 500; }
+
+.md-usage-chart-wrap { margin-top: 12px; }
+
+.md-usage-footer-wrap { margin-top: 16px; }
+
 .md-usage-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  border-top: 1px solid var(--md-usage-divider);
+  padding-top: 12px;
 }
 
 .md-usage-result-line {
@@ -1154,29 +1286,55 @@ html, body, #root, .md-app-shell, .md-workspace, .md-stats-col, .md-deck-card, .
   white-space: nowrap;
 }
 
-.md-usage-footer .md-text-btn { font-size: 11px; }
+.md-usage-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: none;
+}
+
+.md-usage-action-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #2563eb;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.md-usage-action-btn:hover:not(:disabled) { text-decoration: underline; }
+.md-usage-action-btn:disabled { opacity: 0.45; cursor: default; }
 
 .md-chart-legend {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
+  gap: 16px;
   margin-bottom: 2px;
 }
 
 .md-chart-legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  color: #9ca3af;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11px;
+  color: #6b7280;
+  cursor: pointer;
+  transition: opacity 150ms ease-out;
 }
+
+[data-theme="dark"] .md-chart-legend-item { color: #9ca3af; }
+.md-chart-legend-item[data-active="false"] { opacity: 0.4; }
 
 .md-chart-legend-item i {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
   border-radius: 2px;
+  flex: none;
 }
 
 .md-chart-axis {
@@ -1184,6 +1342,16 @@ html, body, #root, .md-app-shell, .md-workspace, .md-stats-col, .md-deck-card, .
   fill: #9ca3af;
   white-space: nowrap;
 }
+
+.md-chart-pct {
+  font-size: 10px;
+  font-weight: 500;
+  fill: #22c55e;
+  white-space: nowrap;
+}
+
+.md-chart-axis[data-current="true"] { fill: #2563eb; font-weight: 500; }
+.md-chart-bar { transition: x 200ms ease-out, y 200ms ease-out, width 200ms ease-out, height 200ms ease-out; }
 
 .md-chart-tip {
   position: absolute;
@@ -1194,10 +1362,93 @@ html, body, #root, .md-app-shell, .md-workspace, .md-stats-col, .md-deck-card, .
   border-radius: 6px;
   padding: 8px 10px;
   font-size: 11px;
-  line-height: 16px;
+  line-height: 18px;
   white-space: nowrap;
   animation: md-fade 120ms ease-out;
 }
+
+.md-chart-tip-follow { position: fixed; }
+.md-chart-tip-title { font-weight: 600; margin-bottom: 2px; }
+.md-chart-tip-line { display: flex; align-items: center; gap: 6px; }
+.md-chart-tip-line i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
+
+/* 按模型用量横向分布 */
+.md-model-usage {
+  margin-top: 20px;
+  border-top: 1px solid var(--md-usage-divider);
+  padding-top: 16px;
+}
+
+.md-model-usage-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: #9ca3af;
+  margin-bottom: 10px;
+}
+
+.md-model-usage-empty {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+.md-model-usage-list { display: flex; flex-direction: column; gap: 6px; }
+
+.md-model-usage-row {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background-color 150ms ease-out;
+}
+
+.md-model-usage-row[data-clickable="true"] { cursor: pointer; }
+.md-model-usage-row:hover { background: var(--md-model-usage-row-hover); }
+
+.md-model-usage-name {
+  width: 120px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--md-model-usage-name);
+}
+
+.md-model-usage-deleted {
+  font-size: 10px;
+  color: #9ca3af;
+  flex: none;
+}
+
+.md-model-usage-track {
+  flex: 1;
+  min-width: 24px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--md-model-usage-track);
+  overflow: hidden;
+}
+
+.md-model-usage-fill { height: 8px; border-radius: 4px; transition: width 200ms ease-out; }
+
+.md-model-usage-num {
+  width: 100px;
+  flex: none;
+  text-align: right;
+  font-size: 11px;
+  color: var(--md-model-usage-name);
+  white-space: nowrap;
+}
+
+/* 模型卡片被用量分布点击定位时的 1.5s 高亮 */
+.md-deck-card-focus { border-color: #2563eb !important; box-shadow: 0 0 0 1px #2563eb; }
 
 .md-bar-grow {
   transform-box: fill-box;
@@ -1273,7 +1524,30 @@ html, body, #root, .md-app-shell, .md-workspace, .md-stats-col, .md-deck-card, .
   color: var(--md-text);
 }
 
-.md-usage-detail-row:nth-child(even) { background: var(--md-zebra); }
+.md-usage-detail-entry:nth-child(even) .md-usage-detail-row { background: var(--md-zebra); }
+
+.md-usage-detail-note {
+  font-size: 10px;
+  line-height: 16px;
+  color: #9ca3af;
+  padding: 0 4px 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-model-usage-info {
+  font-size: 11px;
+  line-height: 1;
+  color: #ef4444;
+  flex: none;
+}
+
+.md-chart-tip-note {
+  font-size: 10px;
+  color: #fca5a5;
+  margin-bottom: 2px;
+}
 
 .md-group-list {
   display: flex;
@@ -1687,8 +1961,8 @@ html, body, #root, .md-app-shell, .md-workspace, .md-stats-col, .md-deck-card, .
   .md-column-drawer-body { padding-left: 12px; padding-right: 12px; }
   .md-model-item { padding: 16px; }
   .md-resource-bar { height: auto; min-height: 64px; }
-  .md-usage-overview { column-gap: 8px; }
-  .md-usage-overview-value { font-size: 13px; }
+  .md-usage-overview { column-gap: 12px; }
+  .md-usage-overview-value { font-size: 18px; }
   .md-group-row { grid-template-columns: 72px minmax(0, 1fr) 74px; gap: 5px; }
   .md-run-row { grid-template-columns: 80px 76px minmax(0, 1fr); }
   .md-conn-head,

@@ -376,12 +376,13 @@ export type UsageResultKind = 'success' | 'truncated' | 'failed'
 export interface UsageRecord {
   id: number
   at: number
-  model: string | null
+  /** 实际模型名、__parse_error__ 或 __unknown__ */
+  model: string
   caller: string
   endpoint: string
-  promptTokens: number | null
-  outputTokens: number | null
-  totalTokens: number | null
+  promptTokens: number
+  outputTokens: number
+  totalTokens: number
   speed: number | null
   ttftMs: number | null
   cacheHitRate: number | null
@@ -392,6 +393,8 @@ export interface UsageRecord {
   doneReason: string | null
   result: UsageResultKind
   source: 'log' | 'observed' | 'both' | 'metrics'
+  rawBodySnippet?: string | null
+  modelNote?: string | null
 }
 
 export interface UsageBucket {
@@ -399,8 +402,33 @@ export interface UsageBucket {
   start: number
   requests: number
   tokens: number | null
+  promptTokens: number | null
+  outputTokens: number | null
   speed: number | null
   ttftMs: number | null
+  maxDurationMs: number | null
+  cacheHitTokens: number | null
+  cacheMissTokens: number | null
+  successCount: number
+  truncatedCount: number
+  failedCount: number
+}
+
+export interface UsageDeltaMetrics {
+  requestCount: number
+  totalTokens: number | null
+  avgSpeed: number | null
+  avgTtftMs: number | null
+  maxDurationMs: number | null
+  cacheHitRate: number | null
+  cachedTokens: number | null
+}
+
+export interface UsageComparison {
+  /** 对比周期文案，如「昨日」「上一小时」「前 7 天均值」 */
+  label: string
+  current: UsageDeltaMetrics
+  previous: UsageDeltaMetrics
 }
 
 export interface UsageSummary {
@@ -413,10 +441,14 @@ export interface UsageSummary {
   avgSpeed: number | null
   avgTtftMs: number | null
   avgInputTokens: number | null
+  maxDurationMs: number | null
   cacheHitRate: number | null
+  cachedTokens: number | null
+  cacheMissTokens: number | null
   successCount: number
   truncatedCount: number
   failedCount: number
+  comparison: UsageComparison | null
   buckets: UsageBucket[]
   error?: string
 }
@@ -432,6 +464,10 @@ export interface UsageGroupItem {
   name: string
   requests: number
   tokens: number | null
+  avgSpeed: number | null
+  cacheHitRate: number | null
+  cachedTokens: number | null
+  maxDurationMs: number | null
 }
 
 export interface ModelPeriodMetrics {

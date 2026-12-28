@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS records (
   done_reason TEXT,
   result TEXT,
   source TEXT,
-  load_duration_ms REAL
+  load_duration_ms REAL,
+  raw_body_snippet TEXT,
+  model_note TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_records_at ON records(at);
 CREATE INDEX IF NOT EXISTS idx_records_model ON records(model);
@@ -68,6 +70,7 @@ const COLUMNS = [
   ['generationDurationMs', 'generation_duration_ms'], ['durationMs', 'duration_ms'],
   ['status', 'status'], ['doneReason', 'done_reason'], ['result', 'result'], ['source', 'source'],
   ['loadDurationMs', 'load_duration_ms'],
+  ['rawBodySnippet', 'raw_body_snippet'], ['modelNote', 'model_note'],
 ]
 
 function toRow(r) {
@@ -146,10 +149,16 @@ class UsageDatabase {
       this.db = new SQL.Database()
     }
     this.db.run(SCHEMA)
-    // 旧版 SQLite 库补齐 load_duration_ms 列，保证 SELECT * 列序与 COLUMNS 一致
+    // 旧版 SQLite 库补齐新增列，保证 SELECT * 列序与 COLUMNS 一致
     const cols = this.db.exec('PRAGMA table_info(records)')[0]?.values || []
     if (!cols.some((c) => c[1] === 'load_duration_ms')) {
       this.db.run('ALTER TABLE records ADD COLUMN load_duration_ms REAL')
+    }
+    if (!cols.some((c) => c[1] === 'raw_body_snippet')) {
+      this.db.run('ALTER TABLE records ADD COLUMN raw_body_snippet TEXT')
+    }
+    if (!cols.some((c) => c[1] === 'model_note')) {
+      this.db.run('ALTER TABLE records ADD COLUMN model_note TEXT')
     }
     return this.loadRecords()
   }

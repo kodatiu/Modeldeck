@@ -59,7 +59,11 @@ const usageService = new UsageService({
   },
 })
 const gpuService = new GpuService({ ioExecutor: enqueueIo })
-const modelProbe = createModelProbe(DEFAULT_BACKENDS.ollama, (call) => usageService.recordApiCall(call))
+const modelProbe = createModelProbe(
+  DEFAULT_BACKENDS.ollama,
+  (call) => usageService.recordApiCall(call),
+  (call) => usageService.recordApiStart(call),
+)
 let ollamaExePath = null
 // Ollama 服务实时 PID：随服务状态模块更新，重启后立即同步，不缓存旧值
 let ollamaServicePid = null
@@ -339,6 +343,12 @@ async function warmupOllamaModel(modelId, timeoutMs = 180000, keepAlive = undefi
     max_tokens: 1,
     ...(keepAlive === undefined ? {} : { keep_alive: keepAlive }),
   })
+  // 请求进入即登记模型名与 token 0，不等待响应完成
+  if (recordUsage) {
+    try {
+      usageService.recordApiStart({ model: modelId, endpoint: '/api/generate', rawBody: body, caller: 'ModelDeck' })
+    } catch {}
+  }
   const deadline = Date.now() + timeoutMs
   let lastError = '未知错误'
   for (let attempt = 1; attempt <= 3 && Date.now() < deadline; attempt++) {

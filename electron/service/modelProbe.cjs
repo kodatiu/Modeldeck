@@ -8,7 +8,7 @@ function cacheKey(name, digest) {
   return `${name}::${digest || ''}`
 }
 
-function createModelProbe(baseUrl = 'http://127.0.0.1:11434', onObserved = null) {
+function createModelProbe(baseUrl = 'http://127.0.0.1:11434', onObserved = null, onStart = null) {
   const cache = new Map()
   let inFlight = null
 
@@ -53,16 +53,21 @@ function createModelProbe(baseUrl = 'http://127.0.0.1:11434', onObserved = null)
 
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+      const body = JSON.stringify({
+        model: name,
+        prompt: PROMPT,
+        stream: false,
+        options: { num_predict: 16, temperature: 0 },
+      })
+      // 请求进入即解析并记录模型名，token 暂记 0
+      if (typeof onStart === 'function') {
+        try { onStart({ model: name, endpoint: '/api/generate', rawBody: body, caller: 'ModelDeck' }) } catch {}
+      }
       try {
         const res = await fetch(new URL('/api/generate', baseUrl).toString(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            model: name,
-            prompt: PROMPT,
-            stream: false,
-            options: { num_predict: 16, temperature: 0 },
-          }),
+          body,
           signal: controller.signal,
         })
         if (!res.ok) {

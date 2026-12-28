@@ -1,9 +1,24 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.UsageService = void 0;
+exports.UsageService = exports.UNKNOWN_HISTORY_NOTE = exports.PARSE_ERROR_NOTE = exports.UNKNOWN_HISTORY_LABEL = exports.PARSE_ERROR_LABEL = exports.UNKNOWN_HISTORY_MODEL = exports.PARSE_ERROR_MODEL = void 0;
+exports.displayUsageModel = displayUsageModel;
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+/** 特殊模型标记：请求体解析失败 / 历史记录无法追溯 */
+exports.PARSE_ERROR_MODEL = '__parse_error__';
+exports.UNKNOWN_HISTORY_MODEL = '__unknown__';
+exports.PARSE_ERROR_LABEL = '解析失败';
+exports.UNKNOWN_HISTORY_LABEL = '未知（历史）';
+exports.PARSE_ERROR_NOTE = '请求体解析失败，无法识别模型，点击查看明细';
+exports.UNKNOWN_HISTORY_NOTE = '历史记录，无法追溯模型名';
+function displayUsageModel(model) {
+    if (model === exports.PARSE_ERROR_MODEL)
+        return exports.PARSE_ERROR_LABEL;
+    if (model === exports.UNKNOWN_HISTORY_MODEL || !model || !String(model).trim())
+        return exports.UNKNOWN_HISTORY_LABEL;
+    return String(model).trim();
+}
 const RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const MAX_FIRST_READ_BYTES = 50 * 1024 * 1024;
@@ -34,11 +49,63 @@ function computeTtftMs(loadNs, promptEvalNs) {
     const total = (loadNs || 0) + (promptEvalNs || 0);
     return total > 0 ? Math.round((total / 1e6) * 100) / 100 : null;
 }
+/** 从原始请求体立即解析 model 字段；解析失败返回 null */
+function parseModelFromBody(rawBody) {
+    if (typeof rawBody !== 'string' || !rawBody.trim())
+        return null;
+    try {
+        const parsed = JSON.parse(rawBody);
+        if (!parsed || typeof parsed !== 'object')
+            return null;
+        const m = parsed.model;
+        if (typeof m !== 'string' || !m.trim())
+            return null;
+        return m.trim();
+    }
+    catch {
+        return null;
+    }
+}
+function safeToken(v) {
+    const n = typeof v === 'number' ? v : Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+function bodySnippet(rawBody) {
+    if (typeof rawBody !== 'string' || !rawBody.trim())
+        return null;
+    return rawBody.trim().slice(0, 200);
+}
+function resolveObservedModel(call) {
+    const fromField = typeof call.model === 'string' ? call.model.trim() : '';
+    const model = fromField || parseModelFromBody(call.rawBody);
+    if (model)
+        return { model, rawBodySnippet: null, modelNote: null };
+    return {
+        model: exports.PARSE_ERROR_MODEL,
+        rawBodySnippet: bodySnippet(call.rawBody),
+        modelNote: exports.PARSE_ERROR_NOTE,
+    };
+}
 function normalizeRecord(r) {
     const status = typeof r.status === 'number' ? r.status : null;
     const doneReason = typeof r.doneReason === 'string' ? r.doneReason : null;
+    const modelRaw = typeof r.model === 'string' ? r.model.trim() : '';
+    const model = modelRaw
+        ? (modelRaw === exports.PARSE_ERROR_LABEL ? exports.PARSE_ERROR_MODEL : modelRaw === exports.UNKNOWN_HISTORY_LABEL ? exports.UNKNOWN_HISTORY_MODEL : modelRaw)
+        : exports.UNKNOWN_HISTORY_MODEL;
+    const promptTokens = safeToken(r.promptTokens);
+    const outputTokens = safeToken(r.outputTokens);
+    const totalTokens = safeToken(r.totalTokens) || promptTokens + outputTokens;
     return {
         ...r,
+        model,
+        promptTokens,
+        outputTokens,
+        totalTokens,
+        rawBodySnippet: typeof r.rawBodySnippet === 'string' ? r.rawBodySnippet.slice(0, 200) : null,
+        modelNote: typeof r.modelNote === 'string' && r.modelNote
+            ? r.modelNote
+            : (model === exports.UNKNOWN_HISTORY_MODEL ? exports.UNKNOWN_HISTORY_NOTE : null),
         ttftMs: typeof r.ttftMs === 'number' && Number.isFinite(r.ttftMs) ? r.ttftMs : null,
         loadDurationMs: typeof r.loadDurationMs === 'number' && Number.isFinite(r.loadDurationMs) ? r.loadDurationMs : null,
         cacheHitRate: typeof r.cacheHitRate === 'number' && Number.isFinite(r.cacheHitRate) ? r.cacheHitRate : null,
@@ -150,6 +217,98 @@ function rangeCutoff(range, now) {
         ? now - range.value * 60 * 60 * 1000
         : now - range.value * 24 * 60 * 60 * 1000;
 }
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const COMPARISON_CACHE_MS = 5 * 60 * 1000;
+function round1(v) {
+    return Math.round(v * 10) / 10;
+}
+function rowCachedTokens(r) {
+    if (r.cachedTokens !== null && r.cachedTokens !== undefined && Number.isFinite(r.cachedTokens)) {
+        return Math.max(0, r.cachedTokens);
+    }
+    if (r.cacheHitRate !== null && r.promptTokens !== null && r.promptTokens > 0) {
+        return Math.max(0, (r.cacheHitRate / 100) * r.promptTokens);
+    }
+    return null;
+}
+/** 统一聚合器：所有必需字段均来自真实记录，缺失时保留 null 供界面显示「—」 */
+function aggregateUsageRows(rows) {
+    let promptTokens = null;
+    let outputTokens = null;
+    let cachedTokens = null;
+    let cacheDenominator = 0;
+    let cachedWeightedSum = 0;
+    let maxDurationMs = null;
+    const speeds = [];
+    const ttfts = [];
+    const inputs = [];
+    let successCount = 0;
+    let truncatedCount = 0;
+    let failedCount = 0;
+    for (const r of rows) {
+        if (r.promptTokens !== null)
+            promptTokens = (promptTokens || 0) + r.promptTokens;
+        if (r.outputTokens !== null)
+            outputTokens = (outputTokens || 0) + r.outputTokens;
+        const cached = rowCachedTokens(r);
+        if (cached !== null)
+            cachedTokens = (cachedTokens || 0) + cached;
+        if (r.cacheHitRate !== null && r.promptTokens !== null && r.promptTokens > 0) {
+            cacheDenominator += r.promptTokens;
+            cachedWeightedSum += cached !== null ? cached : (r.cacheHitRate / 100) * r.promptTokens;
+        }
+        const dur = r.durationMs !== null && Number.isFinite(r.durationMs)
+            ? r.durationMs
+            : (r.generationDurationMs !== null && r.generationDurationMs !== undefined && Number.isFinite(r.generationDurationMs)
+                ? r.generationDurationMs
+                : null);
+        if (dur !== null)
+            maxDurationMs = maxDurationMs === null ? dur : Math.max(maxDurationMs, dur);
+        if (r.speed !== null)
+            speeds.push(r.speed);
+        if (r.ttftMs !== null)
+            ttfts.push(r.ttftMs);
+        if (r.avgInputTokens !== null)
+            inputs.push(r.avgInputTokens);
+        if (r.result === 'truncated')
+            truncatedCount++;
+        else if (r.result === 'failed')
+            failedCount++;
+        else
+            successCount++;
+    }
+    const totalTokens = promptTokens !== null || outputTokens !== null
+        ? (promptTokens || 0) + (outputTokens || 0)
+        : null;
+    return {
+        requestCount: rows.length,
+        promptTokens,
+        outputTokens,
+        totalTokens,
+        avgSpeed: speeds.length > 0 ? round1(speeds.reduce((a, b) => a + b, 0) / speeds.length) : null,
+        avgTtftMs: ttfts.length > 0 ? Math.round((ttfts.reduce((a, b) => a + b, 0) / ttfts.length) * 100) / 100 : null,
+        avgInputTokens: inputs.length > 0 ? Math.round(inputs.reduce((a, b) => a + b, 0) / inputs.length) : null,
+        maxDurationMs,
+        cacheHitRate: cacheDenominator > 0 ? round1((cachedWeightedSum / cacheDenominator) * 100) : null,
+        cachedTokens,
+        cacheMissTokens: cachedTokens !== null && promptTokens !== null ? Math.max(0, promptTokens - cachedTokens) : null,
+        successCount,
+        truncatedCount,
+        failedCount,
+    };
+}
+function toDeltaMetrics(a) {
+    return {
+        requestCount: a.requestCount,
+        totalTokens: a.totalTokens,
+        avgSpeed: a.avgSpeed,
+        avgTtftMs: a.avgTtftMs,
+        maxDurationMs: a.maxDurationMs,
+        cacheHitRate: a.cacheHitRate,
+        cachedTokens: a.cachedTokens,
+    };
+}
 class UsageService {
     state = emptyState();
     storageFile;
@@ -173,7 +332,10 @@ class UsageService {
     metricsEnabled = false;
     metricsActive = false;
     prevMetrics = new Map();
+    comparisonCache = new Map();
     callerAttribution = null;
+    /** 近期 slog 行中的模型名，供 GIN 行与历史空模型记录回填 */
+    recentSlogModels = [];
     /** 本次会话启动时刻：加载耗时仅统计会话内点击加载产生的真实记录 */
     sessionStartedAt = Date.now();
     constructor(options) {
@@ -252,8 +414,67 @@ class UsageService {
             this.state.logPath = this.state.customLogPath;
         }
         this.nextId = this.state.records.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+        await this.backfillUnknownModels();
         this.runCleanup();
         await this.refresh();
+    }
+    /** 从关联日志回填历史空模型记录；无法回填的标记 __unknown__ 供前端显示「未知（历史）」 */
+    async backfillUnknownModels() {
+        const targets = this.state.records.filter((r) => r.model === exports.UNKNOWN_HISTORY_MODEL);
+        if (targets.length === 0 || !this.state.logPath) {
+            if (targets.length > 0)
+                this.schedulePersist();
+            return;
+        }
+        const stamps = [];
+        const candidates = [this.state.logPath];
+        try {
+            const dir = path.dirname(this.state.logPath);
+            const base = path.basename(this.state.logPath);
+            const entries = await fs.promises.readdir(dir);
+            for (const name of entries) {
+                if (name.startsWith(`${base.replace(/\.log$/i, '')}-`) && name.endsWith('.log')) {
+                    candidates.push(path.join(dir, name));
+                }
+            }
+        }
+        catch { }
+        const minAt = Math.min(...targets.map((r) => r.at)) - 10000;
+        const maxAt = Math.max(...targets.map((r) => r.at)) + 10000;
+        for (const lp of candidates) {
+            try {
+                const text = await fs.promises.readFile(lp, 'utf8');
+                for (const line of text.split(/\r?\n/)) {
+                    if (!/eval_count=|prompt_eval_count=|eval_duration=/.test(line))
+                        continue;
+                    const timeRaw = extractKeyValue(line, 'time');
+                    const at = timeRaw ? parseSlogTime(timeRaw) : null;
+                    const model = extractKeyValue(line, 'model');
+                    if (at === null || !model || at < minAt || at > maxAt)
+                        continue;
+                    stamps.push({ at, model: model.replace(/^"|"$/g, '').trim() });
+                }
+            }
+            catch { }
+        }
+        if (stamps.length > 0)
+            this.recentSlogModels = stamps;
+        let filled = 0;
+        for (const r of targets) {
+            const before = { ...r };
+            const hit = stamps.find((s) => Math.abs(s.at - r.at) <= 5000);
+            if (hit) {
+                r.model = hit.model;
+                r.modelNote = null;
+                filled++;
+            }
+            else if (!r.modelNote) {
+                r.modelNote = exports.UNKNOWN_HISTORY_NOTE;
+            }
+            this.pendingDbOps.push({ before, after: { ...r } });
+        }
+        if (targets.length > 0)
+            this.schedulePersist();
     }
     async loadDatabase() {
         try {
@@ -297,9 +518,18 @@ class UsageService {
                 }
                 catch { }
             }
+            const normalized = rows.map((r) => normalizeRecord(r));
+            for (let i = 0; i < rows.length; i++) {
+                const before = rows[i];
+                const after = normalized[i];
+                if (before.model !== after.model || before.promptTokens !== after.promptTokens
+                    || before.outputTokens !== after.outputTokens || before.totalTokens !== after.totalTokens) {
+                    this.pendingDbOps.push({ before, after: { ...after } });
+                }
+            }
             this.state = {
                 ...emptyState(),
-                records: rows.map((r) => normalizeRecord(r)),
+                records: normalized,
                 customLogPath: meta.custom_log_path || null,
                 offset: Number(meta.log_offset) || 0,
                 partialLine: meta.partial_line || '',
@@ -346,23 +576,80 @@ class UsageService {
         }
         return null;
     }
-    /** 主进程真实 /api/generate 响应观测：仅登记 Ollama 实际返回的指标，绝不生成占位值 */
+    /** 请求进入时立即解析 model 并写入记录（不延迟到响应完成）；token 暂无时记 0 */
+    recordApiStart(input) {
+        const resolved = resolveObservedModel(input || {});
+        const at = typeof input?.at === 'number' && Number.isFinite(input.at) ? input.at : Date.now();
+        const record = {
+            id: this.nextId++,
+            at,
+            model: resolved.model,
+            caller: input?.caller || 'ModelDeck',
+            endpoint: input?.endpoint || '/api/generate',
+            promptTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            cachedTokens: null,
+            generationDurationMs: null,
+            loadDurationMs: null,
+            speed: null,
+            ttftMs: null,
+            cacheHitRate: null,
+            avgInputTokens: null,
+            durationMs: null,
+            status: null,
+            doneReason: null,
+            result: 'failed',
+            source: 'observed',
+            rawBodySnippet: resolved.rawBodySnippet,
+            modelNote: resolved.modelNote,
+        };
+        this.state.records.push(record);
+        this.pendingDbOps.push({ before: null, after: { ...record } });
+        this.schedulePersist();
+        return record;
+    }
+    /** 主进程真实响应观测：仅登记 Ollama 实际返回的指标，绝不生成占位值 */
     recordApiCall(call) {
-        if (!call || !call.model)
+        if (!call)
             return;
-        const now = Date.now();
-        // 与日志 GIN 行关联：5s 内同路径的日志请求只保留一条，避免重复计数
-        const match = this.state.records.find((r) => r.source === 'log' &&
+        const resolved = resolveObservedModel(call);
+        const at = typeof call.at === 'number' && Number.isFinite(call.at) ? call.at : Date.now();
+        // 优先更新请求进入时创建的记录，避免重复计数
+        let match = this.state.records.find((r) => r.source === 'observed' &&
             r.endpoint === call.endpoint &&
-            Math.abs(r.at - call.at) <= CORRELATE_WINDOW_MS);
+            Math.abs(r.at - at) <= CORRELATE_WINDOW_MS);
+        // 与日志 GIN 行关联：5s 内同路径的日志请求只保留一条
+        if (!match) {
+            match = this.state.records.find((r) => r.source === 'log' &&
+                r.endpoint === call.endpoint &&
+                Math.abs(r.at - at) <= CORRELATE_WINDOW_MS);
+        }
+        const promptTokens = safeToken(call.promptTokens);
+        const outputTokens = safeToken(call.outputTokens);
+        const totalTokens = promptTokens + outputTokens;
+        const cachedTokens = call.cacheHitRate !== null && call.cacheHitRate !== undefined && promptTokens > 0
+            ? Math.round((call.cacheHitRate / 100) * promptTokens)
+            : null;
         if (match) {
             const before = { ...match };
-            match.model = call.model;
-            match.promptTokens = call.promptTokens;
-            match.outputTokens = call.outputTokens;
-            match.totalTokens = call.promptTokens !== null || call.outputTokens !== null
-                ? (call.promptTokens || 0) + (call.outputTokens || 0)
-                : null;
+            if (resolved.model !== exports.PARSE_ERROR_MODEL) {
+                match.model = resolved.model;
+                match.modelNote = null;
+                match.rawBodySnippet = null;
+            }
+            else if (match.model !== exports.PARSE_ERROR_MODEL && match.model !== exports.UNKNOWN_HISTORY_MODEL) {
+                // 请求进入时已成功识别模型，勿因响应解析问题覆盖
+            }
+            else {
+                match.model = exports.PARSE_ERROR_MODEL;
+                match.modelNote = resolved.modelNote;
+                match.rawBodySnippet = resolved.rawBodySnippet;
+            }
+            match.promptTokens = promptTokens;
+            match.outputTokens = outputTokens;
+            match.totalTokens = totalTokens;
+            match.cachedTokens = cachedTokens;
             match.speed = call.speed;
             if (call.ttftMs !== undefined)
                 match.ttftMs = call.ttftMs ?? null;
@@ -370,47 +657,47 @@ class UsageService {
                 match.cacheHitRate = call.cacheHitRate ?? null;
             if (call.avgInputTokens !== undefined)
                 match.avgInputTokens = call.avgInputTokens ?? null;
+            else
+                match.avgInputTokens = promptTokens || null;
             if (call.doneReason !== undefined)
                 match.doneReason = call.doneReason ?? null;
             match.result = classifyResult(call.status, match.doneReason);
-            match.source = 'both';
+            match.source = match.source === 'log' ? 'both' : 'observed';
             if (call.generationDurationMs !== undefined)
                 match.generationDurationMs = call.generationDurationMs ?? null;
             if (call.loadDurationMs !== undefined)
                 match.loadDurationMs = call.loadDurationMs ?? null;
-            if (match.cacheHitRate !== null && match.promptTokens !== null && match.promptTokens > 0) {
-                match.cachedTokens = Math.round((match.cacheHitRate / 100) * match.promptTokens);
-            }
+            match.durationMs = call.durationMs;
+            match.status = call.status;
+            if (call.caller)
+                match.caller = call.caller;
             this.pendingDbOps.push({ before, after: { ...match } });
             this.schedulePersist();
             return;
         }
-        const cachedTokens = call.cacheHitRate !== null && call.cacheHitRate !== undefined && call.promptTokens !== null && call.promptTokens > 0
-            ? Math.round((call.cacheHitRate / 100) * call.promptTokens)
-            : null;
         const record = {
             id: this.nextId++,
-            at: call.at,
-            model: call.model,
+            at,
+            model: resolved.model,
             caller: call.caller || 'ModelDeck',
             endpoint: call.endpoint,
-            promptTokens: call.promptTokens,
-            outputTokens: call.outputTokens,
-            totalTokens: call.promptTokens !== null || call.outputTokens !== null
-                ? (call.promptTokens || 0) + (call.outputTokens || 0)
-                : null,
+            promptTokens,
+            outputTokens,
+            totalTokens,
             cachedTokens,
             generationDurationMs: call.generationDurationMs ?? null,
             loadDurationMs: call.loadDurationMs ?? null,
             speed: call.speed,
             ttftMs: call.ttftMs ?? null,
             cacheHitRate: call.cacheHitRate ?? null,
-            avgInputTokens: call.avgInputTokens ?? (call.promptTokens !== null ? call.promptTokens : null),
+            avgInputTokens: call.avgInputTokens ?? (promptTokens || null),
             durationMs: call.durationMs,
             status: call.status,
             doneReason: call.doneReason ?? null,
             result: classifyResult(call.status, call.doneReason ?? null),
             source: 'observed',
+            rawBodySnippet: resolved.rawBodySnippet,
+            modelNote: resolved.modelNote,
         };
         this.state.records.push(record);
         this.pendingDbOps.push({ before: null, after: { ...record } });
@@ -522,12 +809,13 @@ class UsageService {
                     const oTokens = outputTokens !== null && reqCount > 1 ? Math.floor(outputTokens / reqCount) : outputTokens;
                     this.pushRecord({
                         at,
-                        model: model || null,
+                        model: model || exports.UNKNOWN_HISTORY_MODEL,
                         caller: 'metrics',
                         endpoint: '/metrics',
-                        promptTokens: pTokens,
-                        outputTokens: oTokens,
-                        totalTokens: pTokens !== null || oTokens !== null ? (pTokens || 0) + (oTokens || 0) : null,
+                        promptTokens: safeToken(pTokens),
+                        outputTokens: safeToken(oTokens),
+                        totalTokens: safeToken(pTokens) + safeToken(oTokens),
+                        modelNote: model ? null : exports.UNKNOWN_HISTORY_NOTE,
                         speed,
                         ttftMs,
                         cacheHitRate: computeCacheHitRate(cached !== null && reqCount > 1 ? Math.floor(cached / reqCount) : cached, promptTokens),
@@ -647,14 +935,16 @@ class UsageService {
                 this.schedulePersist();
                 return;
             }
+            // 尝试从关联 slog 行回填模型名；无法追溯时标记 __unknown__
+            const backfill = this.recentSlogModels.find((s) => Math.abs(s.at - at) <= 5000);
             this.pushRecord({
                 at,
-                model: null,
+                model: backfill ? backfill.model : exports.UNKNOWN_HISTORY_MODEL,
                 caller: ip,
                 endpoint: reqPath,
-                promptTokens: null,
-                outputTokens: null,
-                totalTokens: null,
+                promptTokens: 0,
+                outputTokens: 0,
+                totalTokens: 0,
                 speed: null,
                 ttftMs: null,
                 cacheHitRate: null,
@@ -664,6 +954,7 @@ class UsageService {
                 doneReason: null,
                 result: classifyResult(status, null),
                 source: 'log',
+                modelNote: backfill ? null : exports.UNKNOWN_HISTORY_NOTE,
             });
             return;
         }
@@ -687,18 +978,23 @@ class UsageService {
             ? Math.round((outputTokens / (evalNs / 1e9)) * 10) / 10
             : null;
         const model = extractKeyValue(s, 'model');
+        const modelName = model ? model.replace(/^"|"$/g, '').trim() : exports.UNKNOWN_HISTORY_MODEL;
+        if (modelName !== exports.UNKNOWN_HISTORY_MODEL) {
+            this.recentSlogModels.push({ at, model: modelName });
+            if (this.recentSlogModels.length > 200)
+                this.recentSlogModels.splice(0, this.recentSlogModels.length - 200);
+        }
         const totalNs = numberOrNull(extractKeyValue(s, 'total_duration'));
         this.pushRecord({
             at,
-            model: model ? model.replace(/^"|"$/g, '') : null,
+            model: modelName,
             caller: extractKeyValue(s, 'remote_ip') || extractKeyValue(s, 'client') || '127.0.0.1',
             endpoint: extractKeyValue(s, 'path') || '/api/generate',
-            promptTokens,
-            outputTokens,
-            totalTokens: promptTokens !== null || outputTokens !== null
-                ? (promptTokens || 0) + (outputTokens || 0)
-                : null,
+            promptTokens: safeToken(promptTokens),
+            outputTokens: safeToken(outputTokens),
+            totalTokens: safeToken(promptTokens) + safeToken(outputTokens),
             cachedTokens: promptCached,
+            modelNote: modelName === exports.UNKNOWN_HISTORY_MODEL ? exports.UNKNOWN_HISTORY_NOTE : null,
             generationDurationMs: evalNs !== null ? evalNs / 1e6 : null,
             loadDurationMs: loadNs !== null ? loadNs / 1e6 : null,
             speed,
@@ -822,56 +1118,55 @@ class UsageService {
         const cutoff = rangeCutoff(range, now);
         return this.state.records.filter((r) => r.at >= cutoff && r.at <= now + 60 * 1000);
     }
+    /** 环比聚合：近 30 天比 7 天均值，其余按天/时对比上一完整周期；结果缓存 5 分钟 */
+    computeComparison(range, now) {
+        const key = `${range.unit}:${range.value}`;
+        const cached = this.comparisonCache.get(key);
+        if (cached && now - cached.at < COMPARISON_CACHE_MS)
+            return cached.value;
+        const end = bucketStart(now, range);
+        let currentRows;
+        let previousRows;
+        let label;
+        let averageBy7 = false;
+        if (range.unit === 'day' && range.value >= 30) {
+            currentRows = this.state.records.filter((r) => r.at >= end - 7 * DAY_MS && r.at < end);
+            previousRows = this.state.records.filter((r) => r.at >= end - 14 * DAY_MS && r.at < end - 7 * DAY_MS);
+            label = '前 7 天均值';
+            averageBy7 = true;
+        }
+        else if (range.unit === 'day') {
+            currentRows = this.state.records.filter((r) => r.at >= end - DAY_MS && r.at < end);
+            previousRows = this.state.records.filter((r) => r.at >= end - 2 * DAY_MS && r.at < end - DAY_MS);
+            label = '昨日';
+        }
+        else {
+            currentRows = this.state.records.filter((r) => r.at >= end - HOUR_MS && r.at < end);
+            previousRows = this.state.records.filter((r) => r.at >= end - 2 * HOUR_MS && r.at < end - HOUR_MS);
+            label = '上一小时';
+        }
+        let value = null;
+        if (previousRows.length > 0) {
+            let current = toDeltaMetrics(aggregateUsageRows(currentRows));
+            let previous = toDeltaMetrics(aggregateUsageRows(previousRows));
+            if (averageBy7) {
+                const scaled = (d) => ({
+                    ...d,
+                    requestCount: round1(d.requestCount / 7),
+                    totalTokens: d.totalTokens === null ? null : Math.round(d.totalTokens / 7),
+                    cachedTokens: d.cachedTokens === null ? null : Math.round(d.cachedTokens / 7),
+                });
+                current = scaled(current);
+                previous = scaled(previous);
+            }
+            value = { label, current, previous };
+        }
+        this.comparisonCache.set(key, { at: now, value });
+        return value;
+    }
     getSummary(range) {
         const rows = this.inRange(range);
-        const requestCount = rows.length;
-        let promptTokens = null;
-        let outputTokens = null;
-        const speeds = [];
-        const ttfts = [];
-        const inputs = [];
-        let cachedSum = 0;
-        let cachedPairs = 0;
-        let successCount = 0;
-        let truncatedCount = 0;
-        let failedCount = 0;
-        for (const r of rows) {
-            if (r.promptTokens !== null)
-                promptTokens = (promptTokens || 0) + r.promptTokens;
-            if (r.outputTokens !== null)
-                outputTokens = (outputTokens || 0) + r.outputTokens;
-            if (r.speed !== null)
-                speeds.push(r.speed);
-            if (r.ttftMs !== null)
-                ttfts.push(r.ttftMs);
-            if (r.avgInputTokens !== null)
-                inputs.push(r.avgInputTokens);
-            if (r.cacheHitRate !== null && r.promptTokens !== null && r.promptTokens > 0) {
-                cachedSum += (r.cacheHitRate / 100) * r.promptTokens;
-                cachedPairs += r.promptTokens;
-            }
-            if (r.result === 'truncated')
-                truncatedCount++;
-            else if (r.result === 'failed')
-                failedCount++;
-            else
-                successCount++;
-        }
-        const totalTokens = promptTokens !== null || outputTokens !== null
-            ? (promptTokens || 0) + (outputTokens || 0)
-            : null;
-        const avgSpeed = speeds.length > 0
-            ? Math.round((speeds.reduce((a, b) => a + b, 0) / speeds.length) * 10) / 10
-            : null;
-        const avgTtftMs = ttfts.length > 0
-            ? Math.round((ttfts.reduce((a, b) => a + b, 0) / ttfts.length) * 100) / 100
-            : null;
-        const avgInputTokens = inputs.length > 0
-            ? Math.round(inputs.reduce((a, b) => a + b, 0) / inputs.length)
-            : null;
-        const cacheHitRate = cachedPairs > 0
-            ? Math.round((cachedSum / cachedPairs) * 1000) / 10
-            : null;
+        const agg = aggregateUsageRows(rows);
         // 时间范围内每一天 / 每一小时均生成刻度；无数据刻度 requests=0，供图表显示占位点
         const now = Date.now();
         const endAt = bucketStart(now, range);
@@ -884,45 +1179,54 @@ class UsageService {
                 d.setDate(d.getDate() + 1);
         }
         const activeStarts = new Set(starts.slice(-range.value));
-        const map = new Map();
-        for (const start of activeStarts) {
-            map.set(start, { requests: 0, tokens: null, speeds: [], ttfts: [] });
-        }
+        const grouped = new Map();
+        for (const start of activeStarts)
+            grouped.set(start, []);
         for (const r of rows) {
             const start = bucketStart(r.at, range);
-            if (!activeStarts.has(start))
-                continue;
-            let b = map.get(start);
-            if (!b) {
-                b = { requests: 0, tokens: null, speeds: [], ttfts: [] };
-                map.set(start, b);
-            }
-            b.requests++;
-            if (r.totalTokens !== null)
-                b.tokens = (b.tokens || 0) + r.totalTokens;
-            if (r.speed !== null)
-                b.speeds.push(r.speed);
-            if (r.ttftMs !== null)
-                b.ttfts.push(r.ttftMs);
+            const list = grouped.get(start);
+            if (list)
+                list.push(r);
         }
-        const buckets = [...map.entries()]
+        const buckets = [...grouped.entries()]
             .sort((a, b) => a[0] - b[0])
-            .map(([start, b]) => ({
-            key: bucketLabel(start, range),
-            start,
-            requests: b.requests,
-            tokens: b.tokens,
-            speed: b.speeds.length > 0
-                ? Math.round((b.speeds.reduce((a, c) => a + c, 0) / b.speeds.length) * 10) / 10
-                : null,
-            ttftMs: b.ttfts.length > 0
-                ? Math.round((b.ttfts.reduce((a, c) => a + c, 0) / b.ttfts.length) * 100) / 100
-                : null,
-        }));
+            .map(([start, list]) => {
+            const b = aggregateUsageRows(list);
+            return {
+                key: bucketLabel(start, range),
+                start,
+                requests: b.requestCount,
+                tokens: b.totalTokens,
+                promptTokens: b.promptTokens,
+                outputTokens: b.outputTokens,
+                speed: b.avgSpeed,
+                ttftMs: b.avgTtftMs,
+                maxDurationMs: b.maxDurationMs,
+                cacheHitTokens: b.cachedTokens,
+                cacheMissTokens: b.cacheMissTokens,
+                successCount: b.successCount,
+                truncatedCount: b.truncatedCount,
+                failedCount: b.failedCount,
+            };
+        });
         return {
-            ok: true, range, requestCount, totalTokens, promptTokens, outputTokens,
-            avgSpeed, avgTtftMs, avgInputTokens, cacheHitRate,
-            successCount, truncatedCount, failedCount, buckets,
+            ok: true, range,
+            requestCount: agg.requestCount,
+            totalTokens: agg.totalTokens,
+            promptTokens: agg.promptTokens,
+            outputTokens: agg.outputTokens,
+            avgSpeed: agg.avgSpeed,
+            avgTtftMs: agg.avgTtftMs,
+            avgInputTokens: agg.avgInputTokens,
+            maxDurationMs: agg.maxDurationMs,
+            cacheHitRate: agg.cacheHitRate,
+            cachedTokens: agg.cachedTokens,
+            cacheMissTokens: agg.cacheMissTokens,
+            successCount: agg.successCount,
+            truncatedCount: agg.truncatedCount,
+            failedCount: agg.failedCount,
+            comparison: this.computeComparison(range, now),
+            buckets,
         };
     }
     getRecords(range, page, pageSize) {
@@ -937,7 +1241,7 @@ class UsageService {
         const last7 = this.inRange({ unit: 'day', value: 7 });
         const m7 = new Map();
         for (const r of last7) {
-            const key = r.model || '未知模型';
+            const key = displayUsageModel(r.model);
             let item = m7.get(key);
             if (!item) {
                 item = { requests: 0, speeds: [], ttfts: [], cachedSum: 0, cachedPairs: 0 };
@@ -975,37 +1279,55 @@ class UsageService {
         const modelMetrics7d = this.buildModelMetrics7d();
         if (by === 'caller' && this.callerAttribution) {
             const attribution = this.callerAttribution();
-            const totalTokens = rows.reduce((sum, r) => sum + (r.totalTokens || 0), 0);
+            const agg = aggregateUsageRows(rows);
             return {
                 ok: true, by,
-                items: rows.length > 0 ? [{ name: attribution, requests: rows.length, tokens: totalTokens }] : [],
+                items: rows.length > 0 ? [{
+                        name: attribution,
+                        requests: agg.requestCount,
+                        tokens: agg.totalTokens,
+                        avgSpeed: agg.avgSpeed,
+                        cacheHitRate: agg.cacheHitRate,
+                        cachedTokens: agg.cachedTokens,
+                        maxDurationMs: agg.maxDurationMs,
+                    }] : [],
                 totalRequests: rows.length,
-                totalTokens: totalTokens || null,
+                totalTokens: agg.totalTokens,
                 modelMetrics7d,
                 deletedModels: [...this.deletedModels],
             };
         }
-        const map = new Map();
-        let totalTokens = null;
+        const grouped = new Map();
         for (const r of rows) {
             const key = by === 'model'
-                ? (r.model || '未知模型')
+                ? displayUsageModel(r.model)
                 : (r.caller || '未知调用方');
-            let item = map.get(key);
-            if (!item) {
-                item = { requests: 0, tokens: null };
-                map.set(key, item);
+            let list = grouped.get(key);
+            if (!list) {
+                list = [];
+                grouped.set(key, list);
             }
-            item.requests++;
-            if (r.totalTokens !== null) {
-                item.tokens = (item.tokens || 0) + r.totalTokens;
-                totalTokens = (totalTokens || 0) + r.totalTokens;
-            }
+            list.push(r);
         }
-        const items = [...map.entries()]
-            .map(([name, v]) => ({ name, requests: v.requests, tokens: v.tokens }))
-            .sort((a, b) => (b.tokens || 0) - (a.tokens || 0) || b.requests - a.requests || a.name.localeCompare(b.name));
-        return { ok: true, by, items, totalRequests: rows.length, totalTokens, modelMetrics7d, deletedModels: [...this.deletedModels] };
+        const totalAgg = aggregateUsageRows(rows);
+        // 「解析失败」排在最后，「未知（历史）」次之，真实模型按用量降序
+        const specialRank = (name) => name === exports.PARSE_ERROR_LABEL ? 2 : name === exports.UNKNOWN_HISTORY_LABEL ? 1 : 0;
+        const items = [...grouped.entries()]
+            .map(([name, list]) => {
+            const agg = aggregateUsageRows(list);
+            return {
+                name,
+                requests: agg.requestCount,
+                tokens: agg.totalTokens,
+                avgSpeed: agg.avgSpeed,
+                cacheHitRate: agg.cacheHitRate,
+                cachedTokens: agg.cachedTokens,
+                maxDurationMs: agg.maxDurationMs,
+            };
+        })
+            .sort((a, b) => specialRank(a.name) - specialRank(b.name)
+            || b.requests - a.requests || (b.tokens || 0) - (a.tokens || 0) || a.name.localeCompare(b.name));
+        return { ok: true, by, items, totalRequests: rows.length, totalTokens: totalAgg.totalTokens, modelMetrics7d, deletedModels: [...this.deletedModels] };
     }
     /** 单模型累计运行统计（详情抽屉用）；缺失字段返回 null 由界面显示「—」 */
     getModelStats(modelName) {
@@ -1056,17 +1378,18 @@ class UsageService {
     }
     exportCsv(range) {
         const rows = this.inRange(range).sort((a, b) => b.at - a.at);
-        const header = ['时间', '模型', '调用方', '接口', '输入 Token', '输出 Token', '总 Token', '缓存命中 Token', '速度 (t/s)', '首字延迟 (ms)', '缓存命中 (%)', '生成耗时 (ms)', '总耗时 (ms)', '状态', '结束原因', '结果', '来源'];
+        const header = ['时间', '模型', '调用方', '接口', '输入 Token', '输出 Token', '总 Token', '缓存命中 Token', '速度 (t/s)', '首字延迟 (ms)', '缓存命中 (%)', '生成耗时 (ms)', '总耗时 (ms)', '状态', '结束原因', '结果', '来源', '说明', '原始请求体片段'];
         const lines = [header.map(csvCell).join(',')];
         for (const r of rows) {
             const time = new Date(r.at).toLocaleString('zh-CN', { hour12: false });
             lines.push([
-                time, r.model, r.caller, r.endpoint,
+                time, displayUsageModel(r.model), r.caller, r.endpoint,
                 r.promptTokens, r.outputTokens, r.totalTokens, r.cachedTokens ?? null,
                 r.speed, r.ttftMs, r.cacheHitRate,
                 r.generationDurationMs !== null && r.generationDurationMs !== undefined ? Math.round(r.generationDurationMs) : null,
                 r.durationMs !== null ? Math.round(r.durationMs) : null,
                 r.status, r.doneReason, r.result, r.source,
+                r.modelNote ?? null, r.rawBodySnippet ?? null,
             ].map(csvCell).join(','));
         }
         const d = new Date();
