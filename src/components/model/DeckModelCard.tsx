@@ -4,6 +4,7 @@ import { Box, Pencil, Trash2 } from 'lucide-react'
 import type { MergedModel, ModelPeriodMetrics, ModelUsageStats, RunningModel } from '../../types'
 import { DASH } from '../../api/format'
 import { type ModelLoadState } from '../../renderer/src/hooks/useModelManagement'
+import { useDeckStore } from '../../store/useDeckStore'
 import { Switch } from '../common/Switch'
 
 export type DeckModelAction =
@@ -237,6 +238,17 @@ export function DeckModelCard({
   removing = false,
   onAction,
 }: DeckModelCardProps) {
+  const cardRef = useRef<HTMLDivElement>(null)
+  const focusModel = useDeckStore((s) => s.focusModel)
+  const [highlight, setHighlight] = useState(false)
+  useEffect(() => {
+    if (!focusModel || focusModel.name !== model.name) return
+    cardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setHighlight(true)
+    const timer = window.setTimeout(() => setHighlight(false), 1500)
+    return () => window.clearTimeout(timer)
+  }, [focusModel, model.name])
+
   const isOn = model.status === 'running' || model.status === 'loaded' || model.status === 'loading'
   const isLoading = Boolean(loadState?.active) || model.status === 'loading'
   const caps = inferCapabilities(model, capabilities)
@@ -289,7 +301,9 @@ export function DeckModelCard({
     <HoverTip text={many ? row2Tip : null}>
       {(handlers) => (
         <div
-          className={`md-deck-card ${fullRow ? 'md-deck-card-full' : ''} ${many ? 'md-deck-card-many' : ''} ${removing ? 'md-deck-card-removing' : ''}`}
+          ref={cardRef}
+          data-model-name={model.name}
+          className={`md-deck-card ${fullRow ? 'md-deck-card-full' : ''} ${many ? 'md-deck-card-many' : ''} ${removing ? 'md-deck-card-removing' : ''} ${highlight ? 'md-deck-card-focus' : ''}`}
           role="button"
           tabIndex={0}
           aria-label={`查看 ${model.name} 详情`}

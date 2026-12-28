@@ -241,7 +241,7 @@ export async function fetchUsageStatus(): Promise<{ ok: boolean; status?: UsageS
 
 export async function fetchUsageSummary(range: UsageRange): Promise<UsageSummary> {
   if (window.modeldeck) return window.modeldeck.usageSummary(range)
-  return { ok: false, range, requestCount: 0, totalTokens: null, promptTokens: null, outputTokens: null, avgSpeed: null, avgTtftMs: null, avgInputTokens: null, cacheHitRate: null, successCount: 0, truncatedCount: 0, failedCount: 0, buckets: [], error: USAGE_DESKTOP_ONLY }
+  return { ok: false, range, requestCount: 0, totalTokens: null, promptTokens: null, outputTokens: null, avgSpeed: null, avgTtftMs: null, avgInputTokens: null, maxDurationMs: null, cacheHitRate: null, cachedTokens: null, cacheMissTokens: null, successCount: 0, truncatedCount: 0, failedCount: 0, comparison: null, buckets: [], error: USAGE_DESKTOP_ONLY }
 }
 
 export async function fetchUsageRecords(range: UsageRange, page: number, pageSize: number): Promise<UsageRecordsResult> {

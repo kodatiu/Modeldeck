@@ -26,6 +26,9 @@ interface DeckState {
   speedSamples: SpeedSample[]
   modelRefreshTick: number
   confirmUnload: UnloadConfirm | null
+  /** 由用量分布点击触发的模型卡片定位与高亮 */
+  focusModel: { name: string; at: number } | null
+  focusModelCard: (name: string) => void
   toasts: Toast[]
   pushToast: (input: ToastInput) => void
   dismissToast: (id: number) => void
@@ -62,6 +65,8 @@ export const useDeckStore = create<DeckState>((set) => ({
   speedSamples: [],
   modelRefreshTick: 0,
   confirmUnload: null,
+  focusModel: null,
+  focusModelCard: (name) => set({ focusModel: { name, at: Date.now() } }),
   toasts: [],
   pushToast: (input) => {
     const tone: ToastTone = input.tone && input.tone !== 'info' ? input.tone : 'success'
