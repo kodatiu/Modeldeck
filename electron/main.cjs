@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, clipboard, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, clipboard, shell, Menu, Tray, nativeImage } = require('electron')
 const { spawn } = require('node:child_process')
 const crypto = require('node:crypto')
 const os = require('node:os')
@@ -1209,6 +1209,59 @@ async function detectPortOccupancy() {
   return { occupied: true, pid, processName, executablePath }
 }
 
+// 系统托盘：点击窗口关闭按钮隐藏到托盘，只有托盘菜单「退出 ModelDeck」才真正退出
+// 托盘与窗口图标统一取自应用程序自身（exe 内嵌图标），仅获取失败时回退内嵌 PNG
+const TRAY_ICON_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABBElEQVR42mNgQAKcktYOki6L1ivH3nmvmvz6PzUxyEyQ2SA7GLABcbvJ86ltKS4MsmvALMdwBChI6G05DIOjAxQvA+UAkN0MtEhwpCRMhoGyHIaHhgPK5336f+LGLzBNTbVEOwAZ+DW8x6kOJIcMaOKAa49+41QHkqO5A0Bgwe5vGGpAYuiAZg4AgcwpH+HyIDY2QFMHfPz6779D2TswBrHp5oCW5V/gbFBqB2FscjRzAIi/+9xPDN+CxLCppYkDjHPfoAQ7iA0So5sDQDim6wNcDMTGp5YmDoAVPOgFE10dQKnaUQcMHQeMNkho6oABb5QOeLN8wDsmA941GxSd04HsngMA8UUrjdpPuVEAAAAASUVORK5CYII='
+let appIcon = null
+let tray = null
+let isQuitting = false
+
+async function resolveAppIcon() {
+  try {
+    const icon = await app.getFileIcon(process.execPath, { size: 'normal' })
+    if (icon && !icon.isEmpty()) return icon
+  } catch {}
+  return nativeImage.createFromDataURL(TRAY_ICON_DATA_URL)
+}
+
+function showMainWindow() {
+  if (!win || win.isDestroyed()) { createWindow(); return }
+  if (win.isMinimized()) win.restore()
+  if (!win.isVisible()) win.show()
+  win.focus()
+}
+
+function hideToTray() {
+  if (!win || win.isDestroyed()) return
+  win.hide()
+}
+
+function quitApp() {
+  if (isQuitting) return
+  isQuitting = true
+  app.quit()
+}
+
+function createTray() {
+  if (tray || !app.isReady()) return
+  tray = new Tray(appIcon || nativeImage.createFromDataURL(TRAY_ICON_DATA_URL))
+  tray.setToolTip('ModelDeck - 本地模型监控')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '显示 ModelDeck', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: '退出 ModelDeck', click: () => quitApp() },
+  ]))
+  // 左键单击/双击只把窗口带回前台，隐藏统一由窗口关闭按钮完成，避免双击状态来回切换
+  tray.on('click', () => showMainWindow())
+  tray.on('double-click', () => showMainWindow())
+}
+
+function destroyTray() {
+  if (!tray) return
+  tray.destroy()
+  tray = null
+}
+
 function createWindow() {
   const preload = path.join(__dirname, 'preload.cjs')
   win = new BrowserWindow({
@@ -1217,6 +1270,7 @@ function createWindow() {
     minWidth: 320,
     minHeight: 480,
     show: false,
+    icon: appIcon || undefined,
     backgroundColor: '#F5F5F5',
     autoHideMenuBar: true,
     webPreferences: {
@@ -1241,6 +1295,11 @@ function createWindow() {
   win.on('restore', emitPauseState)
   win.on('show', emitPauseState)
   win.on('hide', emitPauseState)
+  win.on('close', (event) => {
+    if (isQuitting) return
+    event.preventDefault()
+    hideToTray()
+  })
   win.on('closed', () => { win = null })
 }
 
@@ -1569,24 +1628,35 @@ ollamaService.onStateChange = (status) => {
   if (status?.state === 'running' && !residentAutoLoaded) void autoLoadResidentModels()
   if (win && !win.isDestroyed()) win.webContents.send('ollama:stateChanged', status)
 }
-app.on('before-quit', () => {
-  setConnectionWatch(false)
-  connectionStore.dispose()
-  ollamaService.dispose()
-  void usageService.dispose()
-})
-app.whenReady().then(() => {
-  createWindow()
-  connectionStore.init()
-  void usageService.init()
-  void ollamaService.getStatus().then((st) => {
-    syncOllamaServiceInfo(st)
-    if (st?.executablePath) {
-      usageService.setLogPathHint(path.join(path.dirname(st.executablePath), 'logs', 'server.log'))
-    }
-  }).then((st) => {
-    if (st?.state === 'running' && !residentAutoLoaded) void autoLoadResidentModels()
-  }).catch(() => {})
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
-})
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
+// 单实例：避免双击快捷方式生成多个托盘图标与重复采集
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => showMainWindow())
+  app.on('before-quit', () => {
+    isQuitting = true
+    destroyTray()
+    setConnectionWatch(false)
+    connectionStore.dispose()
+    ollamaService.dispose()
+    void usageService.dispose()
+  })
+  app.whenReady().then(async () => {
+    appIcon = await resolveAppIcon()
+    createTray()
+    createWindow()
+    connectionStore.init()
+    void usageService.init()
+    void ollamaService.getStatus().then((st) => {
+      syncOllamaServiceInfo(st)
+      if (st?.executablePath) {
+        usageService.setLogPathHint(path.join(path.dirname(st.executablePath), 'logs', 'server.log'))
+      }
+    }).then((st) => {
+      if (st?.state === 'running' && !residentAutoLoaded) void autoLoadResidentModels()
+    }).catch(() => {})
+    app.on('activate', () => showMainWindow())
+  })
+  app.on('window-all-closed', () => { if (process.platform !== 'darwin' && !isQuitting) quitApp() })
+}
